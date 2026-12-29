@@ -25,7 +25,10 @@ func mustRecord(t *testing.T, s *Stamp, change nvd.Change) {
 
 func TestStampRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	at := time.Date(2026, 12, 18, 0, 17, 43, 830e6, time.UTC)
+	at, err := time.Parse(time.RFC3339Nano, "2026-12-18T00:17:43.830Z")
+	if err != nil {
+		t.Fatal(err)
+	}
 	a := nvd.Change{ID: "A", Created: nvd.Time{Time: at}}
 	b := nvd.Change{ID: "B", Created: nvd.Time{Time: at}}
 	c := nvd.Change{ID: "C", Created: nvd.Time{Time: at.Add(time.Millisecond)}}
@@ -58,10 +61,14 @@ func TestLockIsExclusive(t *testing.T) {
 	if _, err := Lock(dir); err == nil {
 		t.Error("second lock should fail")
 	}
-	l.Close()
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
 	l, err = Lock(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.Close()
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
 }

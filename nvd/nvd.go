@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,7 +17,8 @@ const (
 	defaultURL = "https://services.nvd.nist.gov/rest/json/cvehistory/2.0"
 	// maxWindow stays just under the API's limit of 120 days per request
 	maxWindow = 119 * 24 * time.Hour
-	// defaultDelay between requests keeps within the unauthenticated limit of 5 per 30 seconds
+	// defaultDelay between requests keeps within the unauthenticated limit of
+	// 5 per 30 seconds
 	defaultDelay  = 6 * time.Second
 	clientTimeout = 2 * time.Minute
 
@@ -25,7 +26,8 @@ const (
 	responseTimeFormat = "2006-01-02T15:04:05"
 )
 
-// Time is a timestamp as returned by NVD, which is in UTC but has no zone suffix
+// Time is a timestamp as returned by NVD, which is in UTC but has no zone
+// suffix
 type Time struct {
 	time.Time
 }
@@ -73,15 +75,25 @@ type Change struct {
 	Details   []Detail `json:"details"`
 }
 
-type response struct {
-	ResultsPerPage int `json:"resultsPerPage"`
-	TotalResults   int `json:"totalResults"`
-	CVEChanges     []struct {
-		Change Change `json:"change"`
-	} `json:"cveChanges"`
+type item struct {
+	Change Change `json:"change"`
 }
 
-// Client queries the NVD API
+type response struct {
+	ResultsPerPage int    `json:"resultsPerPage"`
+	TotalResults   int    `json:"totalResults"`
+	CVEChanges     []item `json:"cveChanges"`
+}
+
+func (r *response) changes() []Change {
+	changes := make([]Change, 0, len(r.CVEChanges))
+	for _, i := range r.CVEChanges {
+		changes = append(changes, i.Change)
+	}
+	return changes
+}
+
+// Client queries the NVD API. It is not safe for concurrent use
 type Client struct {
 	// APIKey is optional
 	APIKey string
@@ -89,6 +101,8 @@ type Client struct {
 	url   string
 	delay time.Duration
 	http  *http.Client
+	// last is when the previous request finished
+	last time.Time
 }
 
 // NewClient creates a Client. The API key may be empty
@@ -103,38 +117,43 @@ func NewClient(apiKey string) *Client {
 
 // Changes returns all events between start and end, inclusive, oldest first.
 // Events which NVD repeats in its results are only returned once
-func (c *Client) Changes(ctx context.Context, start, end time.Time) ([]Change, error) {
+func (c *Client) Changes(
+	ctx context.Context, start, end time.Time,
+) ([]Change, error) {
 	var changes []Change
-	seen := map[string]bool{}
-	for first := true; start.Before(end); first = false {
-		if !first {
-			if err := c.wait(ctx); err != nil {
-				return nil, err
-			}
+	for from := start; from.Before(end); from = from.Add(maxWindow) {
+		to := from.Add(maxWindow)
+		if to.After(end) {
+			to = end
 		}
-		windowEnd := start.Add(maxWindow)
-		if windowEnd.After(end) {
-			windowEnd = end
-		}
-		window, err := c.window(ctx, start, windowEnd)
+		window, err := c.window(ctx, from, to)
 		if err != nil {
 			return nil, err
 		}
-		for _, change := range window {
-			if !seen[change.ID] {
-				seen[change.ID] = true
-				changes = append(changes, change)
-			}
-		}
-		start = windowEnd //revive:disable-line modifies-parameter
+		changes = append(changes, window...)
 	}
-	sort.SliceStable(changes, func(i, j int) bool {
-		return changes[i].Created.Before(changes[j].Created.Time)
-	})
-	return changes, nil
+	return sortUnique(changes), nil
 }
 
-func (c *Client) window(ctx context.Context, start, end time.Time) ([]Change, error) {
+// sortUnique drops repeated events and sorts the rest oldest first
+func sortUnique(changes []Change) []Change {
+	var unique []Change
+	seen := map[string]bool{}
+	for _, change := range changes {
+		if !seen[change.ID] {
+			seen[change.ID] = true
+			unique = append(unique, change)
+		}
+	}
+	slices.SortStableFunc(unique, func(a, b Change) int {
+		return a.Created.Compare(b.Created.Time)
+	})
+	return unique
+}
+
+func (c *Client) window(
+	ctx context.Context, start, end time.Time,
+) ([]Change, error) {
 	params := url.Values{}
 	params.Set("changeStartDate", start.UTC().Format(requestTimeFormat))
 	params.Set("changeEndDate", end.UTC().Format(requestTimeFormat))
@@ -146,23 +165,25 @@ func (c *Client) window(ctx context.Context, start, end time.Time) ([]Change, er
 		if err != nil {
 			return nil, err
 		}
-		for _, item := range page.CVEChanges {
-			changes = append(changes, item.Change)
-		}
+		changes = append(changes, page.changes()...)
 		if len(changes) >= page.TotalResults {
 			return changes, nil
 		}
 		if len(page.CVEChanges) == 0 {
-			return nil, fmt.Errorf(
-				"nvd returned %d of %d results", len(changes), page.TotalResults)
-		}
-		if err := c.wait(ctx); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("nvd returned %d of %d results",
+				len(changes), page.TotalResults)
 		}
 	}
 }
 
-func (c *Client) get(ctx context.Context, params url.Values) (*response, error) {
+func (c *Client) get(
+	ctx context.Context, params url.Values,
+) (*response, error) {
+	if err := c.wait(ctx); err != nil {
+		return nil, err
+	}
+	defer func() { c.last = time.Now() }()
+
 	req, err := http.NewRequestWithContext(
 		ctx, http.MethodGet, c.url+"?"+params.Encode(), nil)
 	if err != nil {
@@ -178,7 +199,8 @@ func (c *Client) get(ctx context.Context, params url.Values) (*response, error) 
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		// NVD puts the error text in a "message" header and leaves the body empty
+		// NVD puts the error text in a "message" header and leaves the body
+		// empty
 		return nil, fmt.Errorf("nvd request failed: %s: %s",
 			resp.Status, resp.Header.Get("message"))
 	}
@@ -189,11 +211,12 @@ func (c *Client) get(ctx context.Context, params url.Values) (*response, error) 
 	return &page, nil
 }
 
+// wait blocks until delay has passed since the previous request finished
 func (c *Client) wait(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-time.After(c.delay):
+	case <-time.After(time.Until(c.last.Add(c.delay))):
 		return nil
 	}
 }

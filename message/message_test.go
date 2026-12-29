@@ -52,13 +52,18 @@ func TestFormat(t *testing.T) {
 		CVE:       "CVE-2026-1",
 		EventName: "New CVE Received",
 		Details: []nvd.Detail{
-			{Action: "Added", Type: "Description", NewValue: "bad\n\n<!channel> & co"},
+			{
+				Action:   "Added",
+				Type:     "Description",
+				NewValue: "bad\n\n<!channel> & co",
+			},
 			{Action: "Added", Type: "Reference"},
 			{Action: "Added", Type: "Reference"},
 		},
 	})
-	want := "<https://nvd.nist.gov/vuln/detail/CVE-2026-1|CVE-2026-1> New CVE Received: " +
-		"Added Description, Added Reference (x2)\n>bad &lt;!channel&gt; &amp; co"
+	want := "<https://nvd.nist.gov/vuln/detail/CVE-2026-1|CVE-2026-1> " +
+		"New CVE Received: Added Description, Added Reference (x2)\n" +
+		">bad &lt;!channel&gt; &amp; co"
 	if got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}

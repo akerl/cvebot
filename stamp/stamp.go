@@ -78,13 +78,18 @@ func (s *Stamp) Save() error {
 // Lock prevents overlapping runs from posting the same events. It is released
 // when the returned file is closed or the process exits
 func Lock(dir string) (*os.File, error) {
-	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	path := filepath.Join(dir, "lock")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
-		return nil, fmt.Errorf("locking %s (is another update running?): %w", f.Name(), err)
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err != nil {
+		return nil, errors.Join(
+			fmt.Errorf("locking %s (is another update running?): %w",
+				path, err),
+			f.Close(),
+		)
 	}
 	return f, nil
 }

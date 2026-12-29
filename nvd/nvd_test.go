@@ -11,6 +11,23 @@ import (
 	"time"
 )
 
+const (
+	// apiMaxRange is the longest range NVD accepts in one request
+	apiMaxRange = 120 * 24 * time.Hour
+	longRange   = 300 * 24 * time.Hour
+	// longRangeRequests is how many windows longRange needs
+	longRangeRequests = 3
+)
+
+func mustParse(t *testing.T, value string) time.Time {
+	t.Helper()
+	parsed, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parsed
+}
+
 func testClient(t *testing.T, handler http.HandlerFunc) *Client {
 	t.Helper()
 	server := httptest.NewServer(handler)
@@ -22,13 +39,16 @@ func testClient(t *testing.T, handler http.HandlerFunc) *Client {
 }
 
 func event(id, created string) string {
-	return fmt.Sprintf(`{"change":{"cveChangeId":%q,"created":%q}}`, id, created)
+	return fmt.Sprintf(
+		`{"change":{"cveChangeId":%q,"created":%q}}`, id, created)
 }
 
 func TestChangesPagesSortsAndDedupes(t *testing.T) {
 	pages := map[string]string{
-		"0": event("b", "2026-12-18T00:00:02.000") + "," + event("a", "2026-12-18T00:00:01.500"),
-		"2": event("b", "2026-12-18T00:00:02.000") + "," + event("c", "2026-12-18T00:00:03.000"),
+		"0": event("b", "2026-12-18T00:00:02.000") + "," +
+			event("a", "2026-12-18T00:00:01.500"),
+		"2": event("b", "2026-12-18T00:00:02.000") + "," +
+			event("c", "2026-12-18T00:00:03.000"),
 	}
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -38,10 +58,11 @@ func TestChangesPagesSortsAndDedupes(t *testing.T) {
 		if r.Header.Get("apiKey") != "key" {
 			t.Error("api key not sent")
 		}
-		fmt.Fprintf(w, `{"totalResults":4,"cveChanges":[%s]}`, pages[q.Get("startIndex")])
+		fmt.Fprintf(w, `{"totalResults":4,"cveChanges":[%s]}`,
+			pages[q.Get("startIndex")])
 	})
 
-	start := time.Date(2026, 12, 18, 0, 0, 0, 123e6, time.UTC)
+	start := mustParse(t, "2026-12-18T00:00:00.123Z")
 	changes, err := c.Changes(context.Background(), start, start.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
@@ -62,17 +83,18 @@ func TestChangesSplitsLongRanges(t *testing.T) {
 		q := r.URL.Query()
 		start, _ := time.Parse(time.RFC3339, q.Get("changeStartDate"))
 		end, _ := time.Parse(time.RFC3339, q.Get("changeEndDate"))
-		if end.Sub(start) > 120*24*time.Hour {
+		if end.Sub(start) > apiMaxRange {
 			t.Errorf("range too long: %s", end.Sub(start))
 		}
 		fmt.Fprint(w, `{"totalResults":0,"cveChanges":[]}`)
 	})
-	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	if _, err := c.Changes(context.Background(), start, start.AddDate(0, 0, 300)); err != nil {
+	start := mustParse(t, "2026-01-01T00:00:00Z")
+	_, err := c.Changes(context.Background(), start, start.Add(longRange))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if requests != 3 {
-		t.Errorf("got %d requests, want 3", requests)
+	if requests != longRangeRequests {
+		t.Errorf("got %d requests, want %d", requests, longRangeRequests)
 	}
 }
 
@@ -90,7 +112,8 @@ func TestChangesReportsErrorMessage(t *testing.T) {
 
 func TestDetailAcceptsStructuredValues(t *testing.T) {
 	var d Detail
-	data := `{"action":"Changed","type":"SSVC","oldValue":"text","newValue":{"id":"CVE-1"}}`
+	data := `{"action":"Changed","type":"SSVC",` +
+		`"oldValue":"text","newValue":{"id":"CVE-1"}}`
 	if err := json.Unmarshal([]byte(data), &d); err != nil {
 		t.Fatal(err)
 	}

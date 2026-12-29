@@ -44,12 +44,7 @@ func (u *updater) logf(format string, args ...any) {
 func (u *updater) run(ctx context.Context) error {
 	now := time.Now()
 	if u.stamp.Last.IsZero() {
-		u.logf("no previous stamp, starting from now")
-		if u.noop {
-			return nil
-		}
-		u.stamp.Last = now.Truncate(time.Millisecond)
-		return u.stamp.Save()
+		return u.initStamp(now)
 	}
 
 	u.logf("last_change: %s", u.stamp.Last)
@@ -58,9 +53,6 @@ func (u *updater) run(ctx context.Context) error {
 		return err
 	}
 	for _, change := range changes {
-		if u.stamp.Seen(change) {
-			continue
-		}
 		if err := u.handle(ctx, change); err != nil {
 			return err
 		}
@@ -68,7 +60,19 @@ func (u *updater) run(ctx context.Context) error {
 	return nil
 }
 
+func (u *updater) initStamp(now time.Time) error {
+	u.logf("no previous stamp, starting from now")
+	if u.noop {
+		return nil
+	}
+	u.stamp.Last = now.Truncate(time.Millisecond)
+	return u.stamp.Save()
+}
+
 func (u *updater) handle(ctx context.Context, change nvd.Change) error {
+	if u.stamp.Seen(change) {
+		return nil
+	}
 	text := message.Format(change)
 	u.logf("%s", text)
 	if u.noop {
@@ -115,8 +119,11 @@ func updateRunner(cmd *cobra.Command, _ []string) error {
 	}
 
 	u := &updater{
-		nvd:     nvd.NewClient(c.GetString("nvd.api_key")),
-		slack:   message.NewClient(c.GetString("slack.bot_token"), c.GetString("slack.channel")),
+		nvd: nvd.NewClient(c.GetString("nvd.api_key")),
+		slack: message.NewClient(
+			c.GetString("slack.bot_token"),
+			c.GetString("slack.channel"),
+		),
 		stamp:   s,
 		noop:    noop,
 		verbose: verbose,

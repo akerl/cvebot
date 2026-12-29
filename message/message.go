@@ -22,20 +22,23 @@ const (
 // Format renders an event as Slack mrkdwn
 func Format(change nvd.Change) string {
 	text := fmt.Sprintf("<%s%s|%s> %s",
-		cveURL, change.CVE, change.CVE, slackutilsx.EscapeMessage(change.EventName))
+		cveURL, change.CVE, change.CVE,
+		slackutilsx.EscapeMessage(change.EventName))
 	if summary := summarize(change.Details); summary != "" {
 		text += ": " + slackutilsx.EscapeMessage(summary)
 	}
 	for _, d := range change.Details {
 		if d.Type == "Description" && d.NewValue != "" {
-			text += "\n>" + slackutilsx.EscapeMessage(shorten(string(d.NewValue)))
+			description := shorten(string(d.NewValue))
+			text += "\n>" + slackutilsx.EscapeMessage(description)
 			break
 		}
 	}
 	return text
 }
 
-// summarize lists the kinds of modification made, such as "Added Reference (x2), Removed CWE"
+// summarize lists the kinds of modification made, such as
+// "Added Reference (x2), Removed CWE"
 func summarize(details []nvd.Detail) string {
 	var kinds []string
 	counts := map[string]int{}
@@ -54,7 +57,8 @@ func summarize(details []nvd.Detail) string {
 	return strings.Join(kinds, ", ")
 }
 
-// shorten collapses whitespace, so that the text fits a one-line quote, and limits length
+// shorten collapses whitespace, so that the text fits a one-line quote, and
+// limits length
 func shorten(s string) string {
 	runes := []rune(strings.Join(strings.Fields(s), " "))
 	if len(runes) <= maxDescriptionLength {

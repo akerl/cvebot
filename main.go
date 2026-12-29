@@ -1,3 +1,4 @@
+// Package main is the entrypoint for cvebot
 package main
 
 import (
